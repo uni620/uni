@@ -7,6 +7,8 @@ from bs4 import BeautifulSoup
 
 JRA_VENUES = {"01": "札幌", "02": "函館", "03": "福島", "04": "新潟", "05": "東京",
               "06": "中山", "07": "中京", "08": "京都", "09": "阪神", "10": "小倉"}
+# 地方競馬（netkeiba のレースIDの5〜6桁目）。JpnI を毎年やる4場
+NAR_VENUES = {"35": "盛岡", "43": "船橋", "44": "大井", "45": "川崎"}
 
 
 def _text(x) -> str:
@@ -44,7 +46,7 @@ def parse_course(cond: str) -> dict:
 def parse_race(html: str, race_id: str) -> dict:
     """db.netkeiba.com/race/<id>/ → {race, results, payouts, corners, laps}。読めるものは全部入れる。"""
     s = BeautifulSoup(html, "html.parser")
-    race: dict = {"race_id": race_id, "venue_code": race_id[4:6], "venue": JRA_VENUES.get(race_id[4:6]),
+    race: dict = {"race_id": race_id, "venue_code": race_id[4:6], "venue": JRA_VENUES.get(race_id[4:6]) or NAR_VENUES.get(race_id[4:6]),
                   "kai": int(race_id[6:8]), "nichi": int(race_id[8:10]), "race_no": int(race_id[10:12])}
     intro = s.select_one("div.data_intro")
     if intro:
