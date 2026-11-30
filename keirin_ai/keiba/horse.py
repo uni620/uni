@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS k_horse_jobs (horse_id TEXT PRIMARY KEY, ped_done INT
   prof_done INTEGER DEFAULT 0, prof_error TEXT);
 CREATE TABLE IF NOT EXISTS k_horse_ped (horse_id TEXT, pos TEXT, gen INTEGER, anc_id TEXT, anc_name TEXT,
   birth_year INTEGER, color TEXT, lineage TEXT, family_no TEXT, cell_text TEXT, PRIMARY KEY (horse_id, pos));
-CREATE TABLE IF NOT EXISTS k_horses (horse_id TEXT PRIMARY KEY, name TEXT, name_en TEXT, sex TEXT, color TEXT,
+CREATE TABLE IF NOT EXISTS k_horses (horse_id TEXT PRIMARY KEY, name TEXT, name_en TEXT, status TEXT, sex TEXT, age_at_fetch INTEGER, color TEXT,
   birth TEXT, trainer TEXT, trainer_id TEXT, owner TEXT, owner_id TEXT, breeder TEXT, origin TEXT, sale_price TEXT,
   prize_central TEXT, prize_local TEXT, record TEXT, main_wins TEXT, relatives TEXT, relative_ids TEXT, all_rows TEXT);
 """
@@ -58,6 +58,21 @@ def parse_ped(html: str, horse_id: str) -> list[dict]:
     return out
 
 
+def parse_sex_line(text: str) -> dict:
+    """「抹消　セ　栗毛」「現役　牡2歳　鹿毛」「牝4歳　黒鹿毛」のような行を、状態・性別・年齢・毛色に分ける。
+    性別と年齢はページを取った時点のもの（セン馬は去勢前は牡）。"""
+    out = {"status": None, "sex": None, "age_at_fetch": None, "color": None}
+    for x in (text or "").replace("　", " ").split():
+        if x in ("現役", "抹消"):
+            out["status"] = x
+        elif m := re.fullmatch(r"(牡|牝|セ)(\d+)?歳?", x):
+            out["sex"] = m.group(1)
+            out["age_at_fetch"] = int(m.group(2)) if m.group(2) else None
+        elif x.endswith("毛"):
+            out["color"] = x
+    return out
+
+
 def parse_profile(html: str, horse_id: str) -> dict | None:
     s = BeautifulSoup(html, "html.parser")
     p = s.find("table", class_="db_prof_table")
@@ -68,9 +83,7 @@ def parse_profile(html: str, horse_id: str) -> dict | None:
     if title:
         d["name"] = _t(title.find("h1"))
         d["name_en"] = _t(title.find("p", class_="eng_name")) or None
-        sc = _t(title.find("p", class_="txt_01")).replace("　", " ").split()
-        d["sex"] = sc[0] if sc else None
-        d["color"] = sc[1] if len(sc) > 1 else None
+        d.update(parse_sex_line(_t(title.find("p", class_="txt_01"))))
     rows = {}
     key = {"生年月日": "birth", "生産者": "breeder", "産地": "origin", "セリ取引価格": "sale_price",
            "獲得賞金 (中央)": "prize_central", "獲得賞金 (地方)": "prize_local", "通算成績": "record",
@@ -103,7 +116,7 @@ def save_ped(con: sqlite3.Connection, rows: list[dict]) -> None:
 
 
 def save_profile(con: sqlite3.Connection, d: dict) -> None:
-    cols = ["horse_id", "name", "name_en", "sex", "color", "birth", "trainer", "trainer_id", "owner", "owner_id",
+    cols = ["horse_id", "name", "name_en", "status", "sex", "age_at_fetch", "color", "birth", "trainer", "trainer_id", "owner", "owner_id",
             "breeder", "origin", "sale_price", "prize_central", "prize_local", "record", "main_wins", "relatives",
             "relative_ids", "all_rows"]
     con.execute(f"INSERT OR REPLACE INTO k_horses ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",

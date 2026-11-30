@@ -48,7 +48,12 @@ while left() and n_ids() < target:
     ym = f"{y}{m:02d}"
     done_month = con.execute("SELECT 1 FROM k_dates WHERE date LIKE ? AND listed=1 LIMIT 1", (ym + "%",)).fetchone()
     if not con.execute("SELECT 1 FROM k_dates WHERE date LIKE ? LIMIT 1", (ym + "%",)).fetchone():
-        for d in calendar_dates(get(f"https://race.netkeiba.com/top/calendar.html?year={y}&month={m}")):
+        try:
+            days = calendar_dates(get(f"https://race.netkeiba.com/top/calendar.html?year={y}&month={m}"))
+        except RuntimeError:  # カレンダーが取れないときは、その月の全部の日を一覧ページで確かめる（開催が無い日は0件）
+            import calendar as _cal
+            days = [f"{ym}{dd:02d}" for dd in range(1, _cal.monthrange(y, m)[1] + 1)]
+        for d in days:
             if d <= today.strftime("%Y%m%d"):
                 con.execute("INSERT OR IGNORE INTO k_dates (date) VALUES (?)", (d,))
         con.commit()
