@@ -24,6 +24,7 @@ from keirin.line_combos import line_combo_probs  # noqa: E402
 from keirin.market_model import apply_model, market_table, one_bet  # noqa: E402
 from keirin.ana import ANA_NAME, GYOKUSAI_NAME, ana_pick, gyokusai_bets  # noqa: E402
 from keirin.head import BET_3T, BET_3T_EV, EV_MIN  # noqa: E402
+from keirin import auto_ai, auto_ai2, auto_pre  # noqa: E402
 
 import pandas as pd  # noqa: E402
 
@@ -45,6 +46,67 @@ NO_WIDE = {"ver1b（ワイドなし・10倍以下EV1.2）", "ver1c（ワイド�
 DRIFT = {"2車複": 0.79, "2車単": 0.79, "3連複": 0.79, "ワイド": 0.68}
 DRIFT_RULES = {"ver1c（ワイドなし・確定見込みEV1.2）"}
 _MODELS: dict = {}
+
+
+# 自動AI（毎朝 cloud_daily.sh で学び直し・買い方を選び直したものを読む）。期待値は確定までの下がり方（DRIFT）を見込む。
+# (記録名, ファイル, 出走表の確率を使うか)。見込み学習版: 学習から全部8分前のオッズの見方で作ったモデル
+# （期待値 = 当たる確率 × 8分前のオッズ × モデルが見込んだ 払戻/8分前オッズ の比。決まった倍率は掛けない）
+AUTO_AIS = [("自動AI v1（見込み学習）", "auto_pre_v1.pkl", False), ("自動AI v2（見込み学習・出走表）", "auto_pre_v2.pkl", True)]
+_AUTO: dict = {}
+
+
+def _auto_state(fn: str):
+    p = ROOT / "data" / "market_models" / fn
+    if not p.exists():
+        return None
+    mt = p.stat().st_mtime
+    if fn not in _AUTO or _AUTO[fn][0] != mt:        # 朝に学び直したら読み直す
+        _AUTO[fn] = (mt, pd.read_pickle(p))
+    return _AUTO[fn][1]
+
+
+def decide_auto(db: DB, race: dict, odds: dict, ts: str) -> int:
+    """自動AI v1・v2 の仮想購入（その日の買い方で、当てはまる目を全部記録。1点の日は1点）。"""
+    rid = race["race_id"]
+    rc, grade = db.con.execute("SELECT race_class, grade FROM races WHERE race_id=?", (rid,)).fetchone()
+    if "ガールズ" in str(rc or ""):
+        return 0
+    ent = db.df("SELECT car_no, line_id, line_pos, line_size, style, scratched FROM entries WHERE race_id=?", (rid,))
+    if ent.empty or (ent["scratched"].fillna(0) == 1).any():
+        return 0
+    x = auto_ai.race_rows(odds, ent, rc, grade)
+    if x is None:
+        return 0
+    x["race_id"] = rid
+    n = 0
+    for name, fn, use_card in AUTO_AIS:
+        st = _auto_state(fn)
+        if st is None or st.get("rule") is None:
+            continue
+        if db.con.execute("SELECT 1 FROM bets WHERE mode='live' AND race_id=? AND strategy=?", (rid, name)).fetchone():
+            continue
+        _, pred = auto_pre.make(use_card)
+        xx = x
+        if use_card:
+            pc = st.get("today_pc", {}).get(rid)
+            if not pc or set(pc) != set(ent["car_no"].astype(int)):
+                continue
+            h = auto_ai2.harville(pc)
+            xx = x.assign(h=[h.get((bt, c), float("nan")) for bt, c in zip(x.bt, x.combo)])
+        p = pred(xx, st["model"])
+        if p.empty:
+            continue
+        b = auto_ai.apply_rule(p, st["rule"])
+        for r in b.itertuples():
+            n += db.con.execute(
+                """INSERT OR IGNORE INTO bets (mode, race_id, date, strategy, bet_type, combo, stake, prob, odds,
+                       odds_final, ev, decided_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("live", rid, race["date"], name, r.bt, r.combo, 100, float(r.pm), float(r.odds), 0, float(r.ev), ts)).rowcount
+        if len(b):
+            print(f"通知|{race.get('venue')}{race.get('race_no')}R {race.get('start_time')}発走|{name} "
+                  + " / ".join(f"{r.bt}{r.combo} {r.odds}倍 EV{r.ev:.2f}" for r in b.itertuples()), flush=True)
+    db.commit()
+    return n
 
 
 def decide(db: DB, race: dict, odds: dict, ts: str) -> int:
@@ -290,6 +352,10 @@ def main(limit: float = 7000):
                                 print("3連単失敗", r["race_id"], str(e)[:80], flush=True)
                         if m == DECIDE_MARK and not info["final"]:
                             nb = decide(db, r, info["odds"], ts)
+                            try:
+                                nb += decide_auto(db, r, info["odds"], ts)
+                            except Exception as e:  # noqa: BLE001
+                                print("自動AI失敗", r["race_id"], str(e)[:80], flush=True)
                             if nb:
                                 print("仮想購入", r["race_id"], nb, "点", flush=True)
                 except Exception as e:  # noqa: BLE001
