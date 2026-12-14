@@ -239,6 +239,40 @@ def decide_head(db: DB, race: dict, tri: dict, ts: str) -> int:
     return n
 
 
+PHYS_RATIO = "風よけ物理・本命3連複＋3連単から見て割安1.1（記録用）"
+
+
+def decide_phys_ratio(db: DB, race: dict, trio: dict | None, tri: dict, ts: str) -> int:
+    """2026-12-11 追加（事前登録）: 朝に記録した「風よけ物理・本命（記録用）」の3連複1点を、
+    8分前の 3連単から逆算した確率 ÷ 3連複の確率（割安さ）が 1.1 以上のときだけ記録する。
+    確定オッズでの検証: 探す 6/11〜8月 101.3%（1,444点）・確かめる 9/1〜12/6 98.9%（1,868点、95%幅 84〜113）。"""
+    from keirin.alt_record import PHYS_NAME
+    if not trio or db.con.execute("SELECT 1 FROM bets WHERE mode='live' AND race_id=? AND strategy=?",
+                                  (race["race_id"], PHYS_RATIO)).fetchone():
+        return 0
+    row = db.con.execute("SELECT combo FROM bets WHERE mode='live' AND race_id=? AND strategy=? AND bet_type='3連複'",
+                         (race["race_id"], PHYS_NAME)).fetchone()
+    if not row or not trio.get(row[0]):
+        return 0
+    inv3 = {k: 1 / v for k, v in trio.items() if v and v > 0}
+    inv6 = {k: 1 / v for k, v in tri.items() if v and v > 0}
+    if not inv3 or not inv6:
+        return 0
+    cars = set(row[0].split("-"))
+    pc = sum(v for k, v in inv6.items() if set(k.split(">")) == cars) / sum(inv6.values())
+    pm = inv3[row[0]] / sum(inv3.values())
+    ratio = pc / pm if pm > 0 else 0
+    n = 0
+    if ratio >= 1.1:
+        n = db.con.execute("""INSERT OR IGNORE INTO bets (mode, race_id, date, strategy, bet_type, combo, stake, prob, odds,
+               odds_final, ev, decided_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+               ("live", race["race_id"], race["date"], PHYS_RATIO, "3連複", row[0], 100, pc, trio[row[0]], 0, ratio, ts)).rowcount
+        db.commit()
+    print(f"物理＋割安|{race.get('venue')}{race.get('race_no')}R|3連複{row[0]} {trio[row[0]]}倍 割安さ{ratio:.2f}"
+          f"{' 買い' if n else ''}", flush=True)
+    return n
+
+
 def backfill_one(db: DB, f) -> bool:
     """空き時間に、過去レースの3連単の確定オッズを1レース分だけ取る（新しい順、6/11以降、まだ無いもの）。"""
     r = db.con.execute("""SELECT race_id, date, venue, race_no FROM races r WHERE has_result=1 AND date>='2026-06-11'
@@ -348,6 +382,10 @@ def main(limit: float = 7000):
                                     if m == DECIDE_MARK and not ti["final"]:
                                         decide_ana(db, r, ti["odds"]["3連単"], info["odds"].get("2車単"), tts)
                                         decide_head(db, r, ti["odds"]["3連単"], tts)
+                                        try:
+                                            decide_phys_ratio(db, r, info["odds"].get("3連複"), ti["odds"]["3連単"], tts)
+                                        except Exception as e:  # noqa: BLE001
+                                            print("物理＋割安失敗", r["race_id"], str(e)[:80], flush=True)
                             except Exception as e:  # noqa: BLE001
                                 print("3連単失敗", r["race_id"], str(e)[:80], flush=True)
                         if m == DECIDE_MARK and not info["final"]:

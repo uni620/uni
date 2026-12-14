@@ -14,6 +14,8 @@ python3 -m keirin report
 python3 scripts/tenkai_daily.py "$(date +%F)"
 python3 scripts/head_daily.py "$(date +%F)"
 python3 scripts/girls_daily.py "$(date +%F)"
+# 記録用（2026-12-11〜）: 風よけ物理・展開シナリオ＋本紙の印 の本命 2車複・3連複 1点ずつ（オッズは使わない）
+python3 scripts/alt_daily.py "$(date +%F)" || echo "記録用（風よけ物理・展開＋本紙の印）の予想に失敗"
 # 自動AI 見込み学習版 v1（オッズ）・v2（＋出走表）: 毎朝学び直し、直近28日で買い方を選び直す。学習から全部8分前のオッズの見方
 # （締切8分前の仮想購入は odds_watch.py）
 python3 scripts/auto_pre.py train "$(date +%F)" || echo "自動AI（見込み学習）の学び直しに失敗"
