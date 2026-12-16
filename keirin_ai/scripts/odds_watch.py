@@ -273,6 +273,42 @@ def decide_phys_ratio(db: DB, race: dict, trio: dict | None, tri: dict, ts: str)
     return n
 
 
+CROSS_POOL = "3連単から見て割安な3連複（比1.2以上・確率3%以上、記録用）"
+
+
+def decide_cross_pool(db: DB, race: dict, trio: dict | None, tri: dict, ts: str,
+                      min_ratio: float = 1.2, min_prob: float = 0.03) -> int:
+    """2026-12-16 追加（事前登録・予想モデルは使わない）: 8分前の3連単から逆算した3人の組の確率 ÷ 3連複の確率
+    （どちらも 1/オッズ を合計1に割り戻す）が 1.2 以上、かつ 3連複の確率が 3% 以上の3連複を全部記録する。
+    確定オッズでの検証: 前半 6〜8月 98.9%・後半 9/1〜12/15 104.6%（5,172点、95%幅 94〜115）。
+    締切2〜8分前オッズ（153レース）: 115.4%（226点、95%幅 72〜163）。お金の判断にはまだ使わない。"""
+    if not trio or not tri or db.con.execute("SELECT 1 FROM bets WHERE mode='live' AND race_id=? AND strategy=?",
+                                             (race["race_id"], CROSS_POOL)).fetchone():
+        return 0
+    inv3 = {k: 1 / v for k, v in trio.items() if v and v > 0}
+    inv6 = {k: 1 / v for k, v in tri.items() if v and v > 0}
+    if not inv3 or not inv6:
+        return 0
+    s3, s6 = sum(inv3.values()), sum(inv6.values())
+    px: dict[str, float] = {}
+    for k, v in inv6.items():
+        key = "-".join(sorted(k.split(">"), key=int))
+        px[key] = px.get(key, 0) + v / s6
+    n, picks = 0, []
+    for combo, v in inv3.items():
+        pm = v / s3
+        ratio = px.get(combo, 0) / pm
+        if ratio >= min_ratio and pm >= min_prob:
+            n += db.con.execute("""INSERT OR IGNORE INTO bets (mode, race_id, date, strategy, bet_type, combo, stake, prob,
+                   odds, odds_final, ev, decided_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   ("live", race["race_id"], race["date"], CROSS_POOL, "3連複", combo, 100, px.get(combo, 0),
+                    trio[combo], 0, ratio, ts)).rowcount
+            picks.append(f"{combo}({trio[combo]}倍 比{ratio:.2f})")
+    db.commit()
+    print(f"券種ズレ|{race.get('venue')}{race.get('race_no')}R|{'買い ' + ' '.join(picks) if picks else 'なし'}", flush=True)
+    return n
+
+
 def backfill_one(db: DB, f) -> bool:
     """空き時間に、過去レースの3連単の確定オッズを1レース分だけ取る（新しい順、6/11以降、まだ無いもの）。"""
     r = db.con.execute("""SELECT race_id, date, venue, race_no FROM races r WHERE has_result=1 AND date>='2026-06-11'
@@ -386,6 +422,10 @@ def main(limit: float = 7000):
                                             decide_phys_ratio(db, r, info["odds"].get("3連複"), ti["odds"]["3連単"], tts)
                                         except Exception as e:  # noqa: BLE001
                                             print("物理＋割安失敗", r["race_id"], str(e)[:80], flush=True)
+                                        try:
+                                            decide_cross_pool(db, r, info["odds"].get("3連複"), ti["odds"]["3連単"], tts)
+                                        except Exception as e:  # noqa: BLE001
+                                            print("券種ズレ失敗", r["race_id"], str(e)[:80], flush=True)
                             except Exception as e:  # noqa: BLE001
                                 print("3連単失敗", r["race_id"], str(e)[:80], flush=True)
                         if m == DECIDE_MARK and not info["final"]:
